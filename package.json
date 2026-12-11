@@ -2,25 +2,42 @@
   "name": "fr3sh-fc",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev --hostname 127.0.0.1",
     "build": "next build",
-    "start": "next start",
-    "lint": "eslint"
+    "start": "next start --hostname 127.0.0.1",
+    "lint": "eslint",
+    "test": "tsx --test tests/club-identity.test.mjs tests/database.test.ts tests/archive-import.test.ts tests/auth-core.test.ts tests/team-analytics.test.ts tests/player-analytics.test.ts tests/ea-diagnostic.test.ts tests/ea-collection.test.ts",
+    "db:init": "tsx scripts/init-db.ts",
+    "db:backup": "tsx scripts/backup-db.ts",
+    "db:restore": "tsx scripts/restore-db.ts",
+    "ea:diagnose": "tsx scripts/diagnose-ea.ts",
+    "ea:collect": "tsx scripts/collect-ea.ts",
+    "ea:collect-overall": "tsx scripts/collect-ea-overall.ts",
+    "ea:recover": "tsx scripts/recover-ea.ts",
+    "auth:setup": "tsx scripts/setup-owner.ts",
+    "auth:reset": "tsx scripts/setup-owner.ts --reset"
   },
   "dependencies": {
+    "better-sqlite3": "^13.2.0",
     "next": "16.5.1",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
+    "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^10",
     "eslint-config-next": "16.5.1",
     "tailwindcss": "4.3.3",
+    "tsx": "^4.23.15",
     "typescript": "^5"
   }
 }

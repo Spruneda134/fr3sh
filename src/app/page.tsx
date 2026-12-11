@@ -1,69 +1,356 @@
-import Image from "next/image";
+import { bootstrapKitPalette, clubIdentity } from "@/lib/club-identity";
+import { getDatabase } from "@/lib/database";
+import { hasPossibleEaCoverageGap } from "@/lib/ea-collection";
+import { getLatestEaOverallStats } from "@/lib/club-overall";
+import { connection } from "next/server";
+import { Suspense } from "react";
+import ImportArchiveForm from "./import-archive-form";
+import { getOwnerAuthStatus } from "@/lib/auth";
+import { OwnerLoginForm, OwnerLogoutButton } from "./auth-controls";
+import Link from "next/link";
+import ClubSidebar from "./club-sidebar";
+import {
+  getTeamAnalytics,
+  type TeamAnalytics,
+} from "@/lib/team-analytics";
+
+function ArchiveMetrics({ summary }: { summary: TeamAnalytics }) {
+  const hasScoredMatches = summary.scoredMatches > 0;
+  const metrics = [
+    {
+      label: "Archived matches",
+        value: String(summary.matches),
+      note: "Persisted in this local archive",
+    },
+    {
+      label: "W-D-L record",
+      value: hasScoredMatches
+          ? `${summary.wins}-${summary.draws}-${summary.losses}`
+          : "—",
+      note: hasScoredMatches
+          ? `From ${summary.scoredMatches} matches with scores`
+        : "No scored matches",
+    },
+    {
+      label: "Goals for",
+        value: summary.goalsFor === null ? "—" : String(summary.goalsFor),
+      note: hasScoredMatches ? "Scored archived matches" : "No scored matches",
+    },
+    {
+      label: "Coverage",
+      value: "Unknown",
+      note: "Archive completeness not verified",
+    },
+  ];
+
+  return (
+    <>
+      {metrics.map((metric, index) => (
+        <article
+          className={`metric-panel${metric.label === "W-D-L record" ? " metric-panel-featured" : ""}`}
+          key={metric.label}
+        >
+          <div className="metric-topline">
+            <span>{metric.label}</span>
+            <span className="metric-index">0{index + 1}</span>
+          </div>
+          <strong className="metric-value">{metric.value}</strong>
+          <span className="metric-note">{metric.note}</span>
+        </article>
+      ))}
+    </>
+  );
+}
+
+function ArchiveImportChecklist({ matchCount }: { matchCount: number }) {
+  const hasImportedMatches = matchCount > 0;
+  return (
+    <div className="setup-checklist" aria-label="Setup status">
+      <div>
+        <span className="check-mark">✓</span>
+        <span>Single-club identity seeded</span>
+        <span className="check-state">READY</span>
+      </div>
+      <div>
+        <span className="check-mark">✓</span>
+        <span>Local SQLite storage initialized</span>
+        <span className="check-state">READY</span>
+      </div>
+      <div>
+        <span className={hasImportedMatches ? "check-mark" : "check-pending"}>
+          {hasImportedMatches ? "✓" : "03"}
+        </span>
+        <span>Archived match history</span>
+        <span className={hasImportedMatches ? "check-state" : "check-state pending"}>
+          {hasImportedMatches ? `${matchCount} MATCHES` : "NOT IMPORTED"}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function RecentMatchesPanel({ summary }: { summary: TeamAnalytics }) {
+  return (
+    <article className="lower-panel">
+      <div className="panel-heading">
+        <div><span className="panel-kicker">01 / MATCH CENTRE</span><h2>Recent matches</h2></div>
+        <span className="panel-status">
+          {summary.matches === 0 ? "NO ARCHIVE" : `${summary.matches} MATCHES`}
+        </span>
+      </div>
+      {summary.recentMatches.length === 0 ? (
+        <div className="empty-row">
+          <span className="empty-line" />
+          <p>Matches will appear here after the first imported match.</p>
+        </div>
+      ) : (
+        <div className="recent-match-list">
+          {summary.recentMatches.slice(0, 4).map((match) => (
+            <div className="recent-match-row" key={match.id}>
+              <span className="recent-match-date">
+                {match.playedAt
+                  ? new Intl.DateTimeFormat("en-US", {
+                      month: "short",
+                      day: "numeric",
+                      timeZone: summary.timezone,
+                    }).format(new Date(match.playedAt))
+                  : "DATE UNKNOWN"}
+              </span>
+              <span className="recent-match-opponent">
+                {match.opponentName ?? "OPPONENT NOT RECORDED"}
+              </span>
+              <strong className="recent-match-score">
+                {match.ownScore === null && match.opponentScore === null
+                  ? "—"
+                  : `${match.ownScore ?? "—"} – ${match.opponentScore ?? "—"}`}
+              </strong>
+              <span className="recent-match-result">
+                {match.result?.toUpperCase() ?? "UNSCORED"}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </article>
+  );
+}
+
+async function ClubDashboard() {
+  await connection();
+  const database = getDatabase();
+  const summary = getTeamAnalytics(database, "all");
+  const possibleCoverageGap = hasPossibleEaCoverageGap(database);
+  const overall = getLatestEaOverallStats(database);
+  const latestRun = database.prepare(
+    `SELECT status FROM sync_runs
+     WHERE source = 'ea_api' AND json_extract(item_counts_json, '$.matchType') IS NOT NULL
+     ORDER BY started_at DESC, rowid DESC LIMIT 1`,
+  ).get() as { status: string } | undefined;
+  const lastSuccess = database.prepare(
+    `SELECT completed_at FROM sync_runs
+     WHERE source = 'ea_api' AND status = 'succeeded'
+       AND json_extract(item_counts_json, '$.receivedMatches') IS NOT NULL
+     ORDER BY completed_at DESC, rowid DESC LIMIT 1`,
+  ).get() as { completed_at: string } | undefined;
+  const lastSuccessLabel = lastSuccess
+    ? new Intl.DateTimeFormat("en-US", {
+        dateStyle: "medium",
+        timeStyle: "short",
+        timeZone: summary.timezone,
+      }).format(new Date(lastSuccess.completed_at))
+    : "Not yet";
+  const collectionStatus = latestRun?.status === "succeeded"
+    ? "Last collection succeeded"
+    : latestRun?.status === "blocked"
+      ? "Blocked or rate-limited"
+      : latestRun?.status === "running"
+        ? "Collection running"
+        : latestRun?.status === "failed"
+          ? "Last collection failed"
+          : "Not yet checked";
+
+  return (
+    <main className="app-shell">
+      <ClubSidebar activePage="overview" />
+
+      <section className="workspace" id="overview">
+        <header className="topbar">
+          <div className="breadcrumb">FR3SH FC <span>/</span> OVERVIEW</div>
+          <div className="topbar-right">
+            <span className="privacy-label"><span aria-hidden="true">◈</span> PRIVATE CLUB</span>
+            <OwnerLogoutButton />
+          </div>
+        </header>
+
+        <div className="content">
+          <section className="club-heading" aria-labelledby="page-title">
+            <div className="club-overline"><span /> CLUB OVERVIEW</div>
+            <div className="heading-row">
+              <div>
+                <h1 id="page-title">{clubIdentity.name}</h1>
+                <p className="club-meta">
+                  <span>{clubIdentity.stadium}</span>
+                  <span className="meta-divider">/</span>
+                  <span>EA CLUB {clubIdentity.id}</span>
+                  <span className="meta-divider">/</span>
+                  <span>{clubIdentity.platform}</span>
+                </p>
+              </div>
+              <div className="archive-state">
+                <span className="archive-state-dot" />
+                <span>LOCAL ARCHIVE READY</span>
+              </div>
+            </div>
+          </section>
+
+          <section className="metric-grid" aria-label="Archive summary">
+            <ArchiveMetrics summary={summary} />
+          </section>
+
+          {overall && (
+            <section className="lower-panel" aria-labelledby="overall-stats-title">
+              <div className="panel-heading">
+                <div><span className="panel-kicker">EA-REPORTED SNAPSHOT</span><h2 id="overall-stats-title">Club overall totals</h2></div>
+                <span className="panel-status">SCOPE UNVERIFIED</span>
+              </div>
+              <dl className="health-list">
+                <div><dt>Games played</dt><dd>{overall.gamesPlayed ?? "—"}</dd></div>
+                <div><dt>Wins / draws / losses</dt><dd>{overall.wins ?? "—"} / {overall.ties ?? "—"} / {overall.losses ?? "—"}</dd></div>
+                <div><dt>Goals for / against</dt><dd>{overall.goals ?? "—"} / {overall.goalsAgainst ?? "—"}</dd></div>
+                <div><dt>Playoff games reported</dt><dd>{overall.gamesPlayedPlayoff ?? "—"}</dd></div>
+                <div><dt>Snapshot captured</dt><dd>{new Intl.DateTimeFormat("en-US", {
+                  dateStyle: "medium", timeStyle: "short", timeZone: summary.timezone,
+                }).format(new Date(overall.capturedAt))}</dd></div>
+              </dl>
+              <p className="health-footnote">
+                EA-reported aggregates are separate from archived matches. Their edition,
+                competition scope and playoff overlap are unverified; they cannot reconstruct match history.
+              </p>
+            </section>
+          )}
+
+          <section className="setup-panel" aria-labelledby="setup-title">
+            <div className="setup-copy">
+              <div className="setup-kicker"><span className="setup-icon">!</span> PRESERVATION FIRST</div>
+              <h2 id="setup-title">Preserve authorized match history.</h2>
+              <p>
+                Import an authorized EA clubs/matches or clubs/info JSON response, or archive manifest.
+                Original payloads are preserved. Edition and platform for raw responses
+                are assigned from this archive and must match the source. EA lifetime totals
+                are not treated as archived matches.
+              </p>
+              <ArchiveImportChecklist matchCount={summary.matches} />
+              <ImportArchiveForm />
+            </div>
+            <div className="setup-aside">
+              <div className="aside-top">
+                <span className="aside-label">BOOTSTRAP IDENTITY</span>
+                <span className="source-tag">OWNER-SUPPLIED</span>
+              </div>
+              <div className="club-monogram">F<span>C</span></div>
+              <div className="aside-club-name">Fr3sh FC</div>
+              <div className="aside-stadium">TIERRA FR3SH</div>
+              <div className="swatch-row" aria-label="Candidate home kit colors, not visually verified">
+                {bootstrapKitPalette.home.map((color, index) => (
+                  <span
+                    className="color-swatch"
+                    key={`home-kit-${index}`}
+                    style={{ backgroundColor: color ?? "transparent" }}
+                    title={`${color ?? "Unavailable"} — candidate kit color`}
+                  />
+                ))}
+              </div>
+              <p className="swatch-caption">CANDIDATE HOME KIT PALETTE · UNVERIFIED</p>
+            </div>
+          </section>
+
+          <section className="lower-grid" aria-label="Archive status">
+            <RecentMatchesPanel summary={summary} />
+            <article className="lower-panel sync-panel">
+              <div className="panel-heading">
+                <div><span className="panel-kicker">02 / DATA HEALTH</span><h2>Collection status</h2></div>
+                <span className="health-mark">!</span>
+              </div>
+              <dl className="health-list">
+                <div><dt>Last successful collection</dt><dd>{lastSuccessLabel}</dd></div>
+                <div><dt>History coverage</dt><dd>Unknown</dd></div>
+                <div><dt>EA collection</dt><dd>{collectionStatus}</dd></div>
+              </dl>
+              {possibleCoverageGap && (
+                <p className="health-footnote">
+                  Possible history gap: a collection returned 10 entirely new matches.
+                  Older matches may not be retrievable; the number missing is unknown.
+                </p>
+              )}
+              <p className="health-footnote">EA Clubs access is undocumented and may be unavailable. Blocked requests will not be bypassed.</p>
+            </article>
+          </section>
+
+          <footer className="page-footer">
+            <span>FR3SH FC · CLUB INTELLIGENCE</span>
+            <span>ALL TIMES AND RECORDS REQUIRE VERIFIED SOURCE DATA</span>
+          </footer>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function AuthShell({ children }: { children: React.ReactNode }) {
+  return (
+    <main className="auth-screen">
+      <section className="auth-card">
+        <Link className="brand-lockup auth-brand" href="/" aria-label="Fr3sh FC">
+          <span className="club-mark" aria-hidden="true">F</span>
+          <span>
+            <strong>FR3SH FC</strong>
+            <small>CLUB INTELLIGENCE</small>
+          </span>
+        </Link>
+        {children}
+      </section>
+    </main>
+  );
+}
+
+async function AuthenticatedHome() {
+  const authStatus = await getOwnerAuthStatus();
+  if (!authStatus.configured) {
+    return (
+      <AuthShell>
+        <div className="auth-overline">LOCAL OWNER SETUP</div>
+        <h1>Secure the club archive.</h1>
+        <p>
+          Create a one-time owner password from the project terminal. It is generated
+          locally and shown only once.
+        </p>
+        <code className="auth-command">npm run auth:setup</code>
+        <p className="auth-footnote">
+          Keep the password in a password manager. Use <code>npm run auth:reset</code> to
+          replace it and revoke active sessions.
+        </p>
+      </AuthShell>
+    );
+  }
+
+  if (!authStatus.authenticated) {
+    return (
+      <AuthShell>
+        <div className="auth-overline">OWNER SIGN-IN</div>
+        <h1>Welcome back.</h1>
+        <p>Sign in to access the local Fr3sh FC archive.</p>
+        <OwnerLoginForm />
+      </AuthShell>
+    );
+  }
+
+  return <ClubDashboard />;
+}
 
 export default function Home() {
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+    <Suspense fallback={<div className="auth-loading" role="status">Checking local owner session…</div>}>
+      <AuthenticatedHome />
+    </Suspense>
   );
 }
