@@ -11,6 +11,8 @@ import {
 import { getDatabase } from "@/lib/database";
 import { isSameOrigin } from "@/lib/request-security";
 import { cookies } from "next/headers";
+import { getPostgres, isPostgresConfigured } from "@/lib/postgres";
+import { postgresOwnerLogin } from "@/lib/postgres-auth";
 
 const MAX_LOGIN_BYTES = 4096;
 const loginSchema = z
@@ -49,6 +51,28 @@ export async function POST(request: Request) {
   const parsed = loginSchema.safeParse(input);
   if (!parsed.success) {
     return Response.json({ error: "Enter a valid owner password." }, { status: 400 });
+  }
+
+  if (isPostgresConfigured()) {
+    const result = await postgresOwnerLogin(getPostgres(), parsed.data.password);
+    if (result.kind === "unconfigured") {
+      return Response.json({ error: "Owner login is not configured in the hosted archive." }, { status: 409 });
+    }
+    if (result.kind === "locked") {
+      return Response.json(
+        { error: "Too many failed sign-in attempts. Try again later." },
+        { status: 429, headers: { "Retry-After": String(result.retryAfter) } },
+      );
+    }
+    if (result.kind === "invalid") {
+      return Response.json({ error: "Invalid owner password." }, { status: 401 });
+    }
+    const cookieStore = await cookies();
+    cookieStore.set(OWNER_SESSION_COOKIE, result.token, {
+      expires: new Date(result.expiresAt), httpOnly: true, maxAge: 12 * 60 * 60,
+      path: "/", sameSite: "strict", secure: new URL(request.url).protocol === "https:",
+    });
+    return Response.json({ authenticated: true });
   }
 
   const database = getDatabase();

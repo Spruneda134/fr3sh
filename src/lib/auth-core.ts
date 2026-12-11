@@ -14,7 +14,7 @@ const MAX_FAILED_ATTEMPTS = 5;
 export const OWNER_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 export const OWNER_SESSION_COOKIE = "fr3sh_owner_session";
 
-type OwnerCredential = {
+export type OwnerCredential = {
   password_salt: string;
   password_hash: string;
 };
@@ -108,6 +108,10 @@ export async function verifyOwnerPassword(
     return false;
   }
 
+  return verifyOwnerCredential(credential, password);
+}
+
+export async function verifyOwnerCredential(credential: OwnerCredential, password: string) {
   const salt = Buffer.from(credential.password_salt, "base64");
   const expectedHash = Buffer.from(credential.password_hash, "base64");
   if (salt.length !== 16 || expectedHash.length !== PASSWORD_HASH_BYTES) {

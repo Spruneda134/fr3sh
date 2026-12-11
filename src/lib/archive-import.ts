@@ -48,7 +48,7 @@ const importSchema = z
   })
   .strict();
 
-type ImportDocument = z.infer<typeof importSchema>;
+export type ImportDocument = z.infer<typeof importSchema>;
 type ImportedMatch = ImportDocument["matches"][number];
 export const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
 
@@ -175,7 +175,7 @@ export function importEaOverallStats(
   return importEaClubSnapshot(database, originalJson, sourceFilename, parsed.data[0], "clubs/overallStats", source);
 }
 
-function parseScore(value: string | number | null | undefined, field: string) {
+export function parseScore(value: string | number | null | undefined, field: string) {
   if (value === undefined || value === null) {
     return null;
   }
@@ -194,7 +194,7 @@ function parseScore(value: string | number | null | undefined, field: string) {
   return score;
 }
 
-function getImportDocument(
+export function getImportDocument(
   originalJson: string,
   club: { edition: string; platform: string; clubId: string },
 ): { document: ImportDocument; providerId: string } {
@@ -251,11 +251,11 @@ function getImportDocument(
   return { document: parsed.data, providerId: provider?.id ?? "manual-json-v1" };
 }
 
-function matchRevisionJson(match: ImportedMatch) {
+export function matchRevisionJson(match: ImportedMatch) {
   return JSON.stringify(match);
 }
 
-function safeFilename(filename: string | undefined) {
+export function safeFilename(filename: string | undefined) {
   if (!filename) {
     return null;
   }
@@ -506,7 +506,7 @@ export function importArchiveJson(
         parseScore(match.opponentScore, `${match.matchId}.opponentScore`),
         match.declaredResult ?? null,
         source,
-        match.isComplete === undefined ? null : Number(match.isComplete),
+        match.isComplete == null ? null : Number(match.isComplete),
         preserveAbandoned ? 1 : Number(match.isAbandoned),
         dataQuality,
       );

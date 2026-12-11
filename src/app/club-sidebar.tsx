@@ -10,8 +10,10 @@ const navigation = [
 
 export default function ClubSidebar({
   activePage,
+  hosted = false,
 }: {
   activePage: "overview" | "analytics";
+  hosted?: boolean;
 }) {
   return (
     <aside className="sidebar">
@@ -65,9 +67,9 @@ export default function ClubSidebar({
       <div className="sidebar-bottom">
         <div className="connection-indicator">
           <span className="status-dot" />
-          <span>SQLite archive ready</span>
+          <span>{hosted ? "Hosted archive ready" : "SQLite archive ready"}</span>
         </div>
-        <p>Local workspace<br />Single-club archive</p>
+        <p>{hosted ? "Hosted workspace" : "Local workspace"}<br />Single-club archive</p>
       </div>
     </aside>
   );

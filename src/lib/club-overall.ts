@@ -1,6 +1,6 @@
 import type { ArchiveDatabase } from "./database-core";
 
-type OverallStats = {
+export type OverallStats = {
   capturedAt: string;
   gamesPlayed: number | null;
   wins: number | null;
@@ -25,6 +25,12 @@ export function getLatestEaOverallStats(database: ArchiveDatabase): OverallStats
      WHERE json_extract(availability_json, '$.endpoint') = 'clubs/overallStats'
      ORDER BY captured_at DESC, rowid DESC LIMIT 1`,
   ).get() as { captured_at: string; snapshot_values_json: string } | undefined;
+  return parseOverallStats(row);
+}
+
+export function parseOverallStats(
+  row: { captured_at: string; snapshot_values_json: string } | undefined,
+): OverallStats | null {
   if (!row) return null;
   const values: unknown = JSON.parse(row.snapshot_values_json);
   if (typeof values !== "object" || values === null || Array.isArray(values)) {

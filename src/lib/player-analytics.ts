@@ -56,7 +56,7 @@ export type PlayerMetricLeaderboard = {
   players: PlayerMetricRow[];
 };
 
-type AppearanceRow = {
+export type AppearanceRow = {
   player_id: string;
   display_name: string;
   raw_stats_json: string;
@@ -111,11 +111,6 @@ export function getPlayerMetricLeaderboard(
   window: TeamAnalyticsWindow,
   key: PlayerMetricKey,
 ): PlayerMetricLeaderboard {
-  const metric = PLAYER_METRICS.find((item) => item.key === key);
-  if (!metric) {
-    throw new Error(`Unsupported player metric: ${key}`);
-  }
-
   const limit = window === "all" ? -1 : Number(window);
   const rows = database
     .prepare(
@@ -132,6 +127,19 @@ export function getPlayerMetricLeaderboard(
       ORDER BY player.display_name COLLATE NOCASE, player.id, match.id`,
     )
     .iterate(limit) as Iterable<AppearanceRow>;
+
+  return calculatePlayerMetricLeaderboard(rows, window, key);
+}
+
+export function calculatePlayerMetricLeaderboard(
+  rows: Iterable<AppearanceRow>,
+  window: TeamAnalyticsWindow,
+  key: PlayerMetricKey,
+): PlayerMetricLeaderboard {
+  const metric = PLAYER_METRICS.find((item) => item.key === key);
+  if (!metric) {
+    throw new Error(`Unsupported player metric: ${key}`);
+  }
 
   const playerMetrics = new Map<string, MutablePlayerMetric>();
   let appearancesInScope = 0;

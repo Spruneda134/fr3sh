@@ -2,6 +2,8 @@ import { importArchiveJson, ImportValidationError, MAX_IMPORT_BYTES } from "@/li
 import { isCurrentOwnerAuthenticated } from "@/lib/auth";
 import { getDatabase } from "@/lib/database";
 import { isSameOrigin } from "@/lib/request-security";
+import { getPostgres, isPostgresConfigured } from "@/lib/postgres";
+import { importPostgresArchive } from "@/lib/postgres-import";
 
 export async function POST(request: Request) {
   if (!isSameOrigin(request)) {
@@ -40,11 +42,10 @@ export async function POST(request: Request) {
   }
 
   try {
-    const result = importArchiveJson(
-      getDatabase(),
-      originalJson,
-      request.headers.get("x-import-filename") ?? undefined,
-    );
+    const filename = request.headers.get("x-import-filename") ?? undefined;
+    const result = isPostgresConfigured()
+      ? await importPostgresArchive(getPostgres(), originalJson, filename)
+      : importArchiveJson(getDatabase(), originalJson, filename);
     return Response.json(result, { status: 200 });
   } catch (error) {
     if (error instanceof ImportValidationError) {

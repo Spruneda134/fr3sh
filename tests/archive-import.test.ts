@@ -204,6 +204,7 @@ test("original EA-shaped responses retain their exact batch and raw events and f
   const second = importArchiveJson(database, original);
   assert.equal(first.matchesInserted, 1);
   assert.equal(first.appearancesInserted, 1);
+  assert.equal((database.prepare("SELECT is_complete FROM matches").get() as { is_complete: number | null }).is_complete, null);
   assert.equal(second.revisionsAdded, 0);
   assert.equal(second.matchesUnchanged, 1);
   const batch = database.prepare("SELECT original_json FROM raw_import_batches").get() as { original_json: string };

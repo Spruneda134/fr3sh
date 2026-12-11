@@ -1,5 +1,7 @@
 import { bootstrapKitPalette, clubIdentity } from "@/lib/club-identity";
 import { getDatabase } from "@/lib/database";
+import { getPostgres, isPostgresConfigured } from "@/lib/postgres";
+import { readPostgresOverview, readPostgresTeamAnalytics } from "@/lib/postgres-read";
 import { hasPossibleEaCoverageGap } from "@/lib/ea-collection";
 import { getLatestEaOverallStats } from "@/lib/club-overall";
 import { connection } from "next/server";
@@ -14,13 +16,13 @@ import {
   type TeamAnalytics,
 } from "@/lib/team-analytics";
 
-function ArchiveMetrics({ summary }: { summary: TeamAnalytics }) {
+function ArchiveMetrics({ summary, hosted }: { summary: TeamAnalytics; hosted: boolean }) {
   const hasScoredMatches = summary.scoredMatches > 0;
   const metrics = [
     {
       label: "Archived matches",
         value: String(summary.matches),
-      note: "Persisted in this local archive",
+      note: hosted ? "Persisted in the hosted archive" : "Persisted in this local archive",
     },
     {
       label: "W-D-L record",
@@ -62,7 +64,7 @@ function ArchiveMetrics({ summary }: { summary: TeamAnalytics }) {
   );
 }
 
-function ArchiveImportChecklist({ matchCount }: { matchCount: number }) {
+function ArchiveImportChecklist({ matchCount, hosted }: { matchCount: number; hosted: boolean }) {
   const hasImportedMatches = matchCount > 0;
   return (
     <div className="setup-checklist" aria-label="Setup status">
@@ -73,7 +75,7 @@ function ArchiveImportChecklist({ matchCount }: { matchCount: number }) {
       </div>
       <div>
         <span className="check-mark">✓</span>
-        <span>Local SQLite storage initialized</span>
+        <span>{hosted ? "Hosted archive connected" : "Local SQLite storage initialized"}</span>
         <span className="check-state">READY</span>
       </div>
       <div>
@@ -135,23 +137,51 @@ function RecentMatchesPanel({ summary }: { summary: TeamAnalytics }) {
   );
 }
 
-async function ClubDashboard() {
+async function ClubDashboard({
+  hosted = false,
+  ownerAuthenticated = false,
+  ownerConfigured = true,
+}: {
+  hosted?: boolean;
+  ownerAuthenticated?: boolean;
+  ownerConfigured?: boolean;
+}) {
   await connection();
-  const database = getDatabase();
-  const summary = getTeamAnalytics(database, "all");
-  const possibleCoverageGap = hasPossibleEaCoverageGap(database);
-  const overall = getLatestEaOverallStats(database);
-  const latestRun = database.prepare(
+  let summary: TeamAnalytics;
+  let possibleCoverageGap: boolean;
+  let overall: ReturnType<typeof getLatestEaOverallStats>;
+  let latestRun: { status: string } | undefined;
+  let lastSuccess: { completed_at: string } | undefined;
+  if (hosted) {
+    const pool = getPostgres();
+    const query = <Row extends object>(text: string, values?: unknown[]) =>
+      pool.query<Row>(text, values);
+    const [team, overview] = await Promise.all([
+      readPostgresTeamAnalytics(query, "all"),
+      readPostgresOverview(query),
+    ]);
+    summary = team;
+    possibleCoverageGap = overview.possibleCoverageGap;
+    overall = overview.overall;
+    latestRun = overview.latestStatus ? { status: overview.latestStatus } : undefined;
+    lastSuccess = overview.lastSuccess ? { completed_at: overview.lastSuccess } : undefined;
+  } else {
+    const database = getDatabase();
+    summary = getTeamAnalytics(database, "all");
+    possibleCoverageGap = hasPossibleEaCoverageGap(database);
+    overall = getLatestEaOverallStats(database);
+    latestRun = database.prepare(
     `SELECT status FROM sync_runs
      WHERE source = 'ea_api' AND json_extract(item_counts_json, '$.matchType') IS NOT NULL
      ORDER BY started_at DESC, rowid DESC LIMIT 1`,
   ).get() as { status: string } | undefined;
-  const lastSuccess = database.prepare(
+    lastSuccess = database.prepare(
     `SELECT completed_at FROM sync_runs
      WHERE source = 'ea_api' AND status = 'succeeded'
        AND json_extract(item_counts_json, '$.receivedMatches') IS NOT NULL
      ORDER BY completed_at DESC, rowid DESC LIMIT 1`,
   ).get() as { completed_at: string } | undefined;
+  }
   const lastSuccessLabel = lastSuccess
     ? new Intl.DateTimeFormat("en-US", {
         dateStyle: "medium",
@@ -171,18 +201,26 @@ async function ClubDashboard() {
 
   return (
     <main className="app-shell">
-      <ClubSidebar activePage="overview" />
+      <ClubSidebar activePage="overview" hosted={hosted} />
 
       <section className="workspace" id="overview">
         <header className="topbar">
           <div className="breadcrumb">FR3SH FC <span>/</span> OVERVIEW</div>
           <div className="topbar-right">
-            <span className="privacy-label"><span aria-hidden="true">◈</span> PRIVATE CLUB</span>
-            <OwnerLogoutButton />
+            <span className="privacy-label"><span aria-hidden="true">◈</span> {hosted ? "PUBLIC CLUB" : "PRIVATE CLUB"}</span>
+            {(!hosted || ownerAuthenticated) && <OwnerLogoutButton />}
           </div>
         </header>
 
         <div className="content">
+          {hosted && !ownerAuthenticated && (
+            <details className="lower-panel">
+              <summary>Owner sign-in</summary>
+              {ownerConfigured
+                ? <OwnerLoginForm />
+                : <p>Owner authentication is not configured in the hosted archive.</p>}
+            </details>
+          )}
           <section className="club-heading" aria-labelledby="page-title">
             <div className="club-overline"><span /> CLUB OVERVIEW</div>
             <div className="heading-row">
@@ -198,13 +236,13 @@ async function ClubDashboard() {
               </div>
               <div className="archive-state">
                 <span className="archive-state-dot" />
-                <span>LOCAL ARCHIVE READY</span>
+                <span>{hosted ? "HOSTED ARCHIVE" : "LOCAL ARCHIVE READY"}</span>
               </div>
             </div>
           </section>
 
           <section className="metric-grid" aria-label="Archive summary">
-            <ArchiveMetrics summary={summary} />
+            <ArchiveMetrics summary={summary} hosted={hosted} />
           </section>
 
           {overall && (
@@ -239,8 +277,10 @@ async function ClubDashboard() {
                 are assigned from this archive and must match the source. EA lifetime totals
                 are not treated as archived matches.
               </p>
-              <ArchiveImportChecklist matchCount={summary.matches} />
-              <ImportArchiveForm />
+              <ArchiveImportChecklist matchCount={summary.matches} hosted={hosted} />
+              {hosted && !ownerAuthenticated
+                ? <p>Sign in as the owner to import an authorized response.</p>
+                : <ImportArchiveForm maxBytes={process.env.VERCEL ? 4 * 1024 * 1024 : undefined} />}
             </div>
             <div className="setup-aside">
               <div className="aside-top">
@@ -314,6 +354,10 @@ function AuthShell({ children }: { children: React.ReactNode }) {
 }
 
 async function AuthenticatedHome() {
+  if (isPostgresConfigured()) {
+    const authStatus = await getOwnerAuthStatus();
+    return <ClubDashboard hosted ownerAuthenticated={authStatus.authenticated} ownerConfigured={authStatus.configured} />;
+  }
   const authStatus = await getOwnerAuthStatus();
   if (!authStatus.configured) {
     return (
@@ -349,7 +393,7 @@ async function AuthenticatedHome() {
 
 export default function Home() {
   return (
-    <Suspense fallback={<div className="auth-loading" role="status">Checking local owner session…</div>}>
+    <Suspense fallback={<div className="auth-loading" role="status">Loading club archive…</div>}>
       <AuthenticatedHome />
     </Suspense>
   );

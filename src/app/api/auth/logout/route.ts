@@ -5,6 +5,8 @@ import {
 import { getDatabase } from "@/lib/database";
 import { isSameOrigin } from "@/lib/request-security";
 import { cookies } from "next/headers";
+import { getPostgres, isPostgresConfigured } from "@/lib/postgres";
+import { revokePostgresOwnerSession } from "@/lib/postgres-auth";
 
 export async function POST(request: Request) {
   if (!isSameOrigin(request)) {
@@ -13,7 +15,11 @@ export async function POST(request: Request) {
 
   const cookieStore = await cookies();
   const token = cookieStore.get(OWNER_SESSION_COOKIE)?.value;
-  revokeOwnerSession(getDatabase(), token);
+  if (isPostgresConfigured()) {
+    await revokePostgresOwnerSession(getPostgres(), token);
+  } else {
+    revokeOwnerSession(getDatabase(), token);
+  }
   cookieStore.delete(OWNER_SESSION_COOKIE);
 
   return Response.json({ authenticated: false });

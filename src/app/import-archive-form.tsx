@@ -13,7 +13,7 @@ type ImportResponse = {
   clubSnapshotsInserted?: number;
 };
 
-export default function ImportArchiveForm() {
+export default function ImportArchiveForm({ maxBytes = 10 * 1024 * 1024 }: { maxBytes?: number }) {
   const router = useRouter();
   const fileInput = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -31,8 +31,8 @@ export default function ImportArchiveForm() {
       return;
     }
 
-    if (file.size > 10 * 1024 * 1024) {
-      setErrorMessage("Import file exceeds the 10 MB limit.");
+    if (file.size > maxBytes) {
+      setErrorMessage(`Import file exceeds the ${maxBytes / (1024 * 1024)} MiB limit.`);
       return;
     }
 
@@ -78,6 +78,7 @@ export default function ImportArchiveForm() {
       <form className="import-form" onSubmit={submitImport}>
         <label className="import-file-label" htmlFor="archive-json">
           Select an authorized EA matches or club-info response, or archive manifest
+          {" "}({maxBytes / (1024 * 1024)} MiB maximum)
         </label>
         <input
           accept=".json,application/json"

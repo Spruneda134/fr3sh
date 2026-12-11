@@ -7,7 +7,7 @@ export type TeamAnalyticsWindow = z.infer<typeof teamAnalyticsWindowSchema>;
 
 type MatchResult = "win" | "draw" | "loss" | null;
 
-type MatchRow = {
+export type MatchRow = {
   id: string;
   played_at: string | null;
   competition: string;
@@ -60,6 +60,20 @@ export function getTeamAnalytics(
     )
     .iterate(limit) as Iterable<MatchRow>;
 
+  const config = database
+    .prepare("SELECT timezone FROM club_config WHERE singleton = 1")
+    .get() as { timezone: string } | undefined;
+  if (!config) {
+    throw new Error("The Fr3sh FC club configuration is missing.");
+  }
+  return calculateTeamAnalytics(rows, window, config.timezone);
+}
+
+export function calculateTeamAnalytics(
+  rows: Iterable<MatchRow>,
+  window: TeamAnalyticsWindow,
+  timezone: string,
+): TeamAnalytics {
   let matches = 0;
   let scoredMatches = 0;
   let wins = 0;
@@ -104,16 +118,9 @@ export function getTeamAnalytics(
     }
   }
 
-  const config = database
-    .prepare("SELECT timezone FROM club_config WHERE singleton = 1")
-    .get() as { timezone: string } | undefined;
-  if (!config) {
-    throw new Error("The Fr3sh FC club configuration is missing.");
-  }
-
   return {
     window,
-    timezone: config.timezone,
+    timezone,
     matches,
     scoredMatches,
     wins,

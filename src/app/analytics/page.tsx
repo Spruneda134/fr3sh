@@ -1,14 +1,18 @@
 import { getOwnerAuthStatus } from "@/lib/auth";
 import { getDatabase } from "@/lib/database";
+import { getPostgres, isPostgresConfigured } from "@/lib/postgres";
+import { readPostgresPlayerAnalytics, readPostgresTeamAnalytics } from "@/lib/postgres-read";
 import {
   getPlayerMetricLeaderboard,
   PLAYER_METRICS,
   playerMetricKeySchema,
+  type PlayerMetricLeaderboard,
 } from "@/lib/player-analytics";
 import {
   getTeamAnalytics,
   TEAM_ANALYTICS_WINDOWS,
   teamAnalyticsWindowSchema,
+  type TeamAnalytics,
 } from "@/lib/team-analytics";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
@@ -72,11 +76,12 @@ async function AnalyticsContent({
 }: {
   searchParams: AnalyticsSearchParams;
 }) {
+  const hosted = isPostgresConfigured();
   const [query, authStatus] = await Promise.all([
     searchParams,
-    getOwnerAuthStatus(),
+    hosted ? Promise.resolve(null) : getOwnerAuthStatus(),
   ]);
-  if (!authStatus.authenticated) {
+  if (!hosted && !authStatus?.authenticated) {
     redirect("/");
   }
 
@@ -90,13 +95,21 @@ async function AnalyticsContent({
     return <AnalyticsFilterError />;
   }
 
-  const database = getDatabase();
-  const analytics = getTeamAnalytics(database, parsedWindow.data);
-  const playerLeaderboard = getPlayerMetricLeaderboard(
-    database,
-    parsedWindow.data,
-    parsedMetric.data,
-  );
+  let analytics: TeamAnalytics;
+  let playerLeaderboard: PlayerMetricLeaderboard;
+  if (hosted) {
+    const pool = getPostgres();
+    const postgresQuery = <Row extends object>(text: string, values?: unknown[]) =>
+      pool.query<Row>(text, values);
+    [analytics, playerLeaderboard] = await Promise.all([
+      readPostgresTeamAnalytics(postgresQuery, parsedWindow.data),
+      readPostgresPlayerAnalytics(postgresQuery, parsedWindow.data, parsedMetric.data),
+    ]);
+  } else {
+    const database = getDatabase();
+    analytics = getTeamAnalytics(database, parsedWindow.data);
+    playerLeaderboard = getPlayerMetricLeaderboard(database, parsedWindow.data, parsedMetric.data);
+  }
   const metrics = [
     {
       label: "Matches in scope",
@@ -156,13 +169,13 @@ async function AnalyticsContent({
 
   return (
     <main className="app-shell">
-      <ClubSidebar activePage="analytics" />
+      <ClubSidebar activePage="analytics" hosted={hosted} />
       <section className="workspace">
         <header className="topbar">
           <div className="breadcrumb">FR3SH FC <span>/</span> ANALYTICS</div>
           <div className="topbar-right">
-            <span className="privacy-label"><span aria-hidden="true">◈</span> PRIVATE CLUB</span>
-            <OwnerLogoutButton />
+            <span className="privacy-label"><span aria-hidden="true">◈</span> {hosted ? "PUBLIC CLUB" : "PRIVATE CLUB"}</span>
+            {!hosted && <OwnerLogoutButton />}
           </div>
         </header>
 
@@ -180,7 +193,7 @@ async function AnalyticsContent({
               </div>
               <div className="archive-state">
                 <span className="archive-state-dot" />
-                <span>LOCAL ARCHIVE</span>
+                <span>{hosted ? "HOSTED ARCHIVE" : "LOCAL ARCHIVE"}</span>
               </div>
             </div>
           </section>
@@ -373,7 +386,7 @@ export default function AnalyticsPage({
   searchParams: AnalyticsSearchParams;
 }) {
   return (
-    <Suspense fallback={<div className="auth-loading" role="status">Loading local analytics…</div>}>
+    <Suspense fallback={<div className="auth-loading" role="status">Loading analytics…</div>}>
       <AnalyticsContent searchParams={searchParams} />
     </Suspense>
   );
