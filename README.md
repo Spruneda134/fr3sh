@@ -30,13 +30,22 @@ The `/analytics` page reports score-derived team results, score coverage, goals 
 
 The Supabase SQL script and migration procedure are documented in [data recovery](./docs/DATA_RECOVERY.md). After the archive is migrated, configure the following **server-side** environment variables in the hosting dashboard:
 
-- `FR3SH_POSTGRES_URL`: the private PostgreSQL connection string from Supabase Connect. For Vercel, use the session-pooler connection string if the direct endpoint is not reachable.
+- `FR3SH_POSTGRES_URL`: the private **transaction pooler** PostgreSQL connection string from Supabase Connect. Copy the complete string, including the pooler hostname and username; the direct database endpoint may not be reachable from Vercel.
 - `FR3SH_POSTGRES_PASSWORD`: the database password as plain text in the hosting dashboard's secret environment configuration. The app inserts and URL-encodes it, so the connection string may retain its password placeholder. Alternatively, omit this variable and include the URL-encoded password in the connection string.
 - `FR3SH_POSTGRES_CA`: the complete CA certificate downloaded from the project's Supabase Database Settings, including its PEM header and footer. TLS certificate and hostname verification remain enabled.
 
 Never use a `NEXT_PUBLIC_` prefix, commit these values, or paste credentials into chat. Configure the variables for the intended deployment environment and redeploy. Vercel refuses to fall back to ephemeral SQLite if the URL is missing. Hosted dashboards are public and include club player names, selected player-field aggregates, and match opponent names; raw response batches, owner credentials, and sessions are not exposed publicly. Sign in with the owner password that was migrated from SQLite to use imports. Existing sessions are not migrated.
 
-This integration has local automated tests but has not been verified against the deployed Vercel site. Hosted automated EA collection is **not configured**. Local `ea:collect` commands continue to write SQLite, not Postgres; new local collections do not automatically update the hosted archive. Import authorized original responses through the hosted owner interface, and maintain independent backups of both databases. Vercel uploads are limited to 4 MiB by this app to stay below the platform's default request limit. Do not rerun the initial migration against a populated destination.
+### Automatic hosted league collection
+
+The collector is disabled until the owner explicitly starts it. After confirming the intended EA use is permitted and the configured edition and platform are correct:
+
+1. Deploy these changes on Vercel Pro. The included cron runs every 15 minutes; Vercel Hobby does not support this frequency.
+2. Set a random `CRON_SECRET` in Vercel for **Production** (32–128 letters, digits, `_` or `-`). For example, generate one privately with `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`. Never share or commit it. Redeploy after setting it, and enable Vercel system environment variables so the runtime can identify its region.
+3. Sign in as owner on the production site. Under **Collection status**, select **Start automatic collection**. This checks club identity, saves a recent league response, and enables the schedule only if both requests and the archive writes succeed.
+4. Check the displayed status and Vercel logs after the first scheduled run. The production region's EA access has not yet been verified. A 403, 429, or other failure pauses collection; see [EA collection recovery](./docs/EA_API.md#hosted-collection-and-recovery) before taking further action.
+
+Only the most recent 10 league matches are requested per run; friendlies, playoffs and older missing matches are not automatically collected. The original response and encoded event fields are retained, but historical completeness and event meanings remain unverified. Local `ea:collect` still writes SQLite, not Postgres. Keep independent backups of both databases. Vercel uploads are limited to 4 MiB by this app to stay below the platform's default request limit. Do not rerun the initial migration against a populated destination.
 
 Run checks:
 

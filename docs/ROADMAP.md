@@ -1,12 +1,12 @@
 # Implementation roadmap
 
-Status reflects repository code and owner-reported setup. The owner reports a
-successful Supabase archive migration; the hosted deployment is not yet verified.
+Status reflects repository code and owner-reported setup. The Supabase archive
+was migrated and the public hosted dashboard was reachable; hosted EA access remains unverified.
 
 | Phase | Status | Notes |
 |---|---|---|
 | 0 — research and validation | In progress | Community implementations reviewed; execution-environment match requests returned 403. Local diagnostics succeeded, and the owner collected 10 league matches. EA permission, edition, other match types, and semantics remain unverified. |
-| 1 — preservation first | Local and Postgres archives | SQLite, Postgres imports and owner login, raw preservation, a local on-demand EA collector, deduplicated revisions, and SQLite restore exist. The owner reports migrating the archive to Supabase. Scheduled hosted sync and an owner-operated off-device restore remain outstanding. |
+| 1 — preservation first | Local and Postgres archives | SQLite, Postgres imports and owner login, raw preservation, local and opt-in hosted league collectors, deduplicated revisions, and SQLite restore exist. Hosted EA connectivity and an owner-operated off-device restore remain outstanding. |
 | 2 — analytics foundation | Initial team and raw-field slice | Team score summaries, bounded last-N windows, score coverage, recent match rows, and exploratory raw player-field aggregations with eligibility/coverage are implemented. Verified metric registry/decoder, universal filters, profiles, full leaderboards, and exports remain future work. |
 | 3 — scoring and enrichment | Not started | Versioned scoring and reviewed manual events remain future work. |
 | 4 — sessions and records | Not started | Session overrides, chemistry, records, and awards remain future work. |
@@ -15,9 +15,9 @@ successful Supabase archive migration; the hosted deployment is not yet verified
 
 ## Next required setup
 
-1. Apply the conservative unknown-EA-completion correction documented in `DATA_RECOVERY.md`, configure Vercel's private Postgres environment variables, and verify a preview deployment. Retain the migrated owner password and independent backups.
-2. Verify EA permission, edition, and field semantics in the intended runtime. The first real league collection succeeded; other match types and repeated live pulls remain unverified.
-3. Develop a separate verified decoder and permitted scheduling, if authorized. Continue testing 403/429/empty responses, overlap locking, and restore operations.
+1. Apply the conservative unknown-EA-completion correction documented in `DATA_RECOVERY.md` if not already applied. Retain the migrated owner password and independent backups.
+2. Verify EA permission, edition, and field semantics in the intended runtime. The first local league collection succeeded; hosted access and other match types remain unverified.
+3. Configure and explicitly start hosted collection if permitted; develop a separate verified decoder. Continue testing 403/429/empty responses, overlap locking, and restore operations.
 4. Keep unsupported live data and unverified EA semantics visibly unavailable.
 
 ## Verified in this slice

@@ -43,7 +43,7 @@ npm run ea:collect -- friendlyMatch
 npm run ea:collect -- playoffMatch
 ```
 
-Each invocation is independent, so do not run the next one after a denial or before the specified retry period. No scheduler or automatic polling is configured. The command displays its destination SQLite path: CLI tools use the `DATABASE_PATH` **process environment variable** or the default `data\fr3sh-fc.sqlite`; they do not automatically load `.env.local`. If the app uses a custom path from `.env.local`, set the same value in the terminal before running the collector.
+Each invocation is independent, so do not run the next one after a denial or before the specified retry period. This local command does not schedule future collections. The command displays its destination SQLite path: CLI tools use the `DATABASE_PATH` **process environment variable** or the default `data\fr3sh-fc.sqlite`; they do not automatically load `.env.local`. If the app uses a custom path from `.env.local`, set the same value in the terminal before running the collector.
 
 To capture EA-reported club overall totals separately, when permitted:
 
@@ -63,6 +63,39 @@ npm run ea:recover -- <interrupted-run-id>
 
 Recovery refuses a process that still exists and leaves saved raw data intact. If a PID was reused, it may conservatively refuse; do not terminate an unrelated process. Back up regularly using `npm run db:backup` and keep an off-device copy.
 
+## Hosted collection and recovery
+
+The hosted collector is separate from the local SQLite commands. Follow the [hosted setup](../README.md#automatic-hosted-league-collection) and confirm permission before starting it. Its first owner-initiated run checks the configured identity and requests recent league matches from the production region. Only a fully successful run enables Vercel's 15-minute schedule in that same region; a different region does not make an EA request. Each scheduled run makes one info request followed by one league request, without redirects or retries. The schedule requires Vercel Pro and a private `CRON_SECRET`; deployment alone does not enable EA requests.
+
+The collector stores original club-scoped JSON before match normalization, along with raw revisions and encoded event fields. An empty successful response is retained. A PostgreSQL advisory lock and a persistent running record prevent overlapping runs, including across deployments. If a function is interrupted, the running record conservatively prevents new runs; there is no automatic stale-lock expiry. Any failure pauses further collection. In particular, HTTP 403 or 429 blocks it persistently, even if a later cron invocation runs. Check server logs and honor `Retry-After`; never bypass a denial or retry until access is explicitly permitted.
+
+After investigating and resolving a failure, an owner can reset the control state in the private Supabase SQL Editor. For a 403, do not reset unless EA access is explicitly permitted; for a 429, first wait at least the reported `Retry-After` and confirm collection is permitted. For an interrupted run, first verify in Vercel logs that the function has stopped and no denial or rate limit was received. Wait at least 10 minutes from its start; the configured maximum function duration is five minutes. If the outcome is uncertain, leave collection paused. The following transaction does not delete archived data and refuses to reset while a recent hosted run is active:
+
+```sql
+begin;
+select pg_advisory_xact_lock(55726);
+update fr3sh.sync_runs
+set status = 'failed', completed_at = now(),
+    sanitized_error = 'Interrupted hosted collection reviewed by owner.'
+where source = 'ea_api' and status = 'running'
+  and item_counts_json::jsonb ->> 'collector' = 'hosted-ea-v1'
+  and started_at < now() - interval '10 minutes';
+update fr3sh.sync_runs
+set status = 'pending', completed_at = null, sanitized_error = null,
+    item_counts_json = '{"collectorControl":"hosted-ea-v1"}'
+where id = 'hosted-ea-collection-control-v1'
+  and status in ('pending', 'succeeded', 'failed', 'blocked')
+  and not exists (
+    select 1 from fr3sh.sync_runs
+    where source = 'ea_api' and status = 'running'
+      and item_counts_json::jsonb ->> 'collector' = 'hosted-ea-v1'
+  )
+returning status;
+commit;
+```
+
+Confirm the second update returned `pending`, then sign in and start collection again. It rechecks identity and match access in the current production region before enabling the schedule. The hosted path and production-region EA connectivity have not yet been verified live. Vercel scheduling is best-effort; skipped runs, unavailable services, the ten-match cap, and unsupported match types can leave gaps. Monitor status and maintain independent backups.
+
 ## Community research and compatibility
 
 - [fc27-clubs-api endpoint reference](https://1erkandogan.github.io/fc27-clubs-api/endpoints/) and [Python HTTP implementation](https://github.com/1erkandogan/fc27-clubs-api/blob/main/src/fc_clubs_api/_http.py) report club-info as an object keyed by club ID, and match responses as arrays with `clubs`, `players`, and `aggregate` keyed by club ID. Per-player `match_event_aggregate_*` strings contain encoded event counters. The authors report a ten-match limit, default five, no pagination, and `null` or `[]` for empty matches; these are observations, not EA guarantees.
@@ -70,7 +103,7 @@ Recovery refuses a process that still exists and leaves saved raw data intact. I
 - [EA FC Pro Clubs API Research](https://github.com/Interactive-63/eafc-pro-clubs-api-research) documents raw endpoints and community event hypotheses with differing confidence. These mappings are not official and have not been validated against this club. No event decoder or community table is copied into the application.
 - The Python project and SDK describe client-dependent access behavior; the SDK uses a browser-profile transport by default. We have **not** established that this explains our 403 and do not imitate a browser or use that transport to evade restrictions. Both projects are MIT-licensed; no license was found for the research repository. The diagnostic uses built-in Node fetch and stops at access denial.
 
-The original importer accepted only a project-specific mapped manifest, not the raw response shapes described above; there was no EA collection client. The current importer accepts raw `clubs/info` and nonempty `clubs/matches` JSON as well as that manifest. The opt-in local collector has archived one real league response. Repeated live collection, other EA response types, scheduled collection, official event decoding, and verification of response edition/platform remain unverified or unimplemented. See [IMPORT_FORMAT.md](./IMPORT_FORMAT.md) for precise import rules and limitations.
+The original importer accepted only a project-specific mapped manifest, not the raw response shapes described above; there was no EA collection client. The current importer accepts raw `clubs/info` and nonempty `clubs/matches` JSON as well as that manifest. The opt-in local collector has archived one real league response; the hosted scheduler has not yet been verified live. Other EA response types, official event decoding, and verification of response edition/platform remain unverified or unimplemented. See [IMPORT_FORMAT.md](./IMPORT_FORMAT.md) for precise import rules and limitations.
 
 Before enabling collection:
 

@@ -101,7 +101,7 @@ export function recoverInterruptedEaCollection(
   }).immediate();
 }
 
-async function fetchResponse(
+export async function fetchEaResponse(
   endpoint: "clubs/info" | "clubs/matches" | "clubs/overallStats",
   params: URLSearchParams,
   request: typeof fetch,
@@ -113,6 +113,7 @@ async function fetchResponse(
     response = await request(url, {
       method: "GET",
       headers: { Accept: "application/json" },
+      cache: "no-store",
       redirect: "manual",
       signal: AbortSignal.timeout(15000),
     });
@@ -146,10 +147,10 @@ export async function collectEaOverallStats(
   let infoArchived = false;
   try {
     const params = new URLSearchParams({ platform: club.platform, clubIds: club.ea_club_id });
-    const infoRaw = await fetchResponse("clubs/info", params, request);
+    const infoRaw = await fetchEaResponse("clubs/info", params, request);
     importArchiveJson(database, infoRaw, "ea-clubs-info.json", "ea_api");
     infoArchived = true;
-    const overallRaw = await fetchResponse("clubs/overallStats", params, request);
+    const overallRaw = await fetchEaResponse("clubs/overallStats", params, request);
     const snapshot = importEaOverallStats(database, overallRaw, "ea-clubs-overall-stats.json", "ea_api");
     const result = { runId, snapshot };
     database.prepare(
@@ -182,7 +183,7 @@ function saveRawBatch(database: ArchiveDatabase, raw: string, filename: string):
   return result.changes === 1;
 }
 
-function parseMatches(raw: string, clubId: string): unknown[] {
+export function parseEaMatches(raw: string, clubId: string): unknown[] {
   let input: unknown;
   try {
     input = JSON.parse(raw);
@@ -225,7 +226,7 @@ export async function collectEaMatches(
   let infoArchived = false;
   let matchesArchived = false;
   try {
-    const infoRaw = await fetchResponse(
+    const infoRaw = await fetchEaResponse(
       "clubs/info",
       new URLSearchParams({ platform: club.platform, clubIds: club.ea_club_id }),
       request,
@@ -233,7 +234,7 @@ export async function collectEaMatches(
     importArchiveJson(database, infoRaw, "ea-clubs-info.json", "ea_api");
     infoArchived = true;
 
-    const matchRaw = await fetchResponse(
+    const matchRaw = await fetchEaResponse(
       "clubs/matches",
       new URLSearchParams({
         platform: club.platform,
@@ -243,7 +244,7 @@ export async function collectEaMatches(
       }),
       request,
     );
-    const matches = parseMatches(matchRaw, club.ea_club_id);
+    const matches = parseEaMatches(matchRaw, club.ea_club_id);
     const rawBatchWasNew = saveRawBatch(database, matchRaw, `ea-${matchType}.json`);
     matchesArchived = true;
     const summary = matches.length > 0

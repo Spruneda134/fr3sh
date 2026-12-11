@@ -12,6 +12,8 @@ import { getPlayerMetricLeaderboard } from "../src/lib/player-analytics";
 import { readPostgresOverview, readPostgresPlayerAnalytics, readPostgresTeamAnalytics } from "../src/lib/postgres-read";
 import { postgresOwnerLogin, postgresOwnerSessionValid, revokePostgresOwnerSession } from "../src/lib/postgres-auth";
 import { importPostgresArchive } from "../src/lib/postgres-import";
+import { collectHostedEaMatches, HostedCollectionStateError } from "../src/lib/hosted-ea-collection";
+import { authorizedCronRequest, validCronSecret } from "../src/lib/hosted-collection-security";
 
 test("connection setup rejects absent passwords and encodes a separately supplied password", () => {
   const url = "postgresql://postgres@example.test:5432/postgres?sslmode=require";
@@ -175,6 +177,170 @@ test("hosted imports preserve original EA events and separate overall snapshots"
   const overall = ' [ { "clubId": "55725", "gamesPlayed": "42" } ] ';
   assert.equal((await importPostgresArchive(pool, overall)).clubSnapshotsInserted, 1);
   assert.equal((await query("SELECT count(*)::int AS n FROM fr3sh.matches")).rows[0].n, 2);
+});
+
+test("hosted collector gates activation, prevents overlap, and preserves original EA data idempotently", async (context) => {
+  const { pg, sqlite, query } = await setup();
+  context.after(async () => { sqlite.close(); await pg.close(); });
+  await migrateArchiveToPostgres(sqlite, query);
+  const typedQuery = async <Row extends object>(sql: string, values?: unknown[]) => {
+    const result = await pg.query<Row>(sql, values);
+    return { rows: result.rows, rowCount: result.affectedRows ?? result.rows.length };
+  };
+  const pool = { query: typedQuery, connect: async () => ({ query: typedQuery, release() {} }) };
+  const info = '{ "55725": { "clubId": "55725", "name": "Fr3sh FC" } }';
+  const matches = JSON.stringify([{
+    matchId: "hosted-ea-fixture", timestamp: 1767579300,
+    clubs: { "55725": { matchType: "1", goals: "2", goalsAgainst: "1" } },
+    players: { "55725": { "123": { playername: "Fixture", match_event_aggregate_0: "900:2,999:1" } } },
+    aggregate: { "55725": { match_event_aggregate_2: "998:7" } },
+  }], null, 2);
+  let requests = 0;
+  const request: typeof fetch = async (input) => {
+    requests++;
+    return new Response(String(input).includes("clubs/info") ? info : matches);
+  };
+  await assert.rejects(collectHostedEaMatches(pool, "scheduled", "iad1", request), (error) =>
+    error instanceof HostedCollectionStateError && error.reason === "disabled");
+  assert.equal(requests, 0);
+
+  let release!: () => void;
+  let started!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const firstRequest = new Promise<void>((resolve) => { started = resolve; });
+  const slowRequest: typeof fetch = async (input, init) => {
+    started();
+    await gate;
+    return request(input, init);
+  };
+  const initial = collectHostedEaMatches(pool, "start", "iad1", slowRequest);
+  await firstRequest;
+  await assert.rejects(collectHostedEaMatches(pool, "start", "iad1", request), (error) =>
+    error instanceof HostedCollectionStateError && error.reason === "running");
+  release();
+  assert.equal((await initial).matches?.matchesInserted, 1);
+  assert.equal(requests, 2);
+  assert.equal((await query("SELECT original_json FROM fr3sh.raw_import_batches WHERE original_json = $1", [matches])).rows[0].original_json, matches);
+  const revision = await typedQuery<{ source: string; raw_payload_json: string }>(
+    "SELECT source, raw_payload_json FROM fr3sh.match_raw_revisions WHERE external_match_id = $1", ["hosted-ea-fixture"],
+  );
+  assert.equal(revision.rows[0].source, "ea_api");
+  assert.equal(JSON.parse(revision.rows[0].raw_payload_json).rawPayload.aggregate["55725"].match_event_aggregate_2, "998:7");
+  assert.equal((await query("SELECT source FROM fr3sh.player_match_stats WHERE raw_stats_json LIKE '%900:2,999:1%'")).rows[0].source, "ea_api");
+  await assert.rejects(collectHostedEaMatches(pool, "scheduled", "sfo1", request), (error) =>
+    error instanceof HostedCollectionStateError && error.reason === "region");
+  assert.equal(requests, 2);
+  const repeated = await collectHostedEaMatches(pool, "scheduled", "iad1", request);
+  assert.equal(repeated.matches?.matchesUnchanged, 1);
+  assert.equal(repeated.matches?.revisionsAdded, 0);
+  assert.equal(repeated.matches?.rawBatchWasNew, false);
+  assert.equal((await query("SELECT count(*)::int AS n FROM fr3sh.match_raw_revisions WHERE external_match_id = $1", ["hosted-ea-fixture"])).rows[0].n, 1);
+  const full = JSON.stringify(Array.from({ length: 10 }, (_, index) => ({
+    ...JSON.parse(matches)[0], matchId: `hosted-gap-${index}`,
+  })));
+  const fullRequest: typeof fetch = async (input) =>
+    new Response(String(input).includes("clubs/info") ? info : full);
+  const gap = await collectHostedEaMatches(pool, "scheduled", "iad1", fullRequest);
+  assert.equal(gap.matches?.matchesInserted, 10);
+  assert.equal(gap.possibleCoverageGap, true);
+  assert.equal((await readPostgresOverview(typedQuery)).possibleCoverageGap, true);
+  await query(
+    `INSERT INTO fr3sh.sync_runs (id, source, status, started_at, item_counts_json)
+     VALUES ('interrupted-fixture', 'ea_api', 'running', now(), $1)`,
+    [JSON.stringify({ collector: "hosted-ea-v1", matchType: "leagueMatch" })],
+  );
+  await assert.rejects(collectHostedEaMatches(pool, "scheduled", "iad1", request), (error) =>
+    error instanceof HostedCollectionStateError && error.reason === "running");
+  assert.equal(requests, 4);
+});
+
+test("hosted collector preserves scoped raw JSON if normalization fails and pauses", async (context) => {
+  const { pg, sqlite, query } = await setup();
+  context.after(async () => { sqlite.close(); await pg.close(); });
+  await migrateArchiveToPostgres(sqlite, query);
+  const typedQuery = async <Row extends object>(sql: string, values?: unknown[]) => {
+    const result = await pg.query<Row>(sql, values);
+    return { rows: result.rows, rowCount: result.affectedRows ?? result.rows.length };
+  };
+  const pool = { query: typedQuery, connect: async () => ({ query: typedQuery, release() {} }) };
+  const invalid = '[{"matchId":9007199254740993,"clubs":{"55725":{}}}]';
+  let requests = 0;
+  const request: typeof fetch = async (input) => {
+    requests++;
+    return new Response(String(input).includes("clubs/info")
+      ? '{"55725":{"clubId":"55725","name":"Fr3sh FC"}}' : invalid);
+  };
+  await assert.rejects(collectHostedEaMatches(pool, "start", "iad1", request));
+  assert.equal((await query("SELECT original_json FROM fr3sh.raw_import_batches WHERE original_json = $1", [invalid])).rows[0].original_json, invalid);
+  await assert.rejects(collectHostedEaMatches(pool, "scheduled", "iad1", request), (error) =>
+    error instanceof HostedCollectionStateError && error.reason === "paused");
+  assert.equal(requests, 2);
+});
+
+test("hosted collector rejects a non-info response before requesting matches", async (context) => {
+  const { pg, sqlite, query } = await setup();
+  context.after(async () => { sqlite.close(); await pg.close(); });
+  await migrateArchiveToPostgres(sqlite, query);
+  const typedQuery = async <Row extends object>(sql: string, values?: unknown[]) => {
+    const result = await pg.query<Row>(sql, values);
+    return { rows: result.rows, rowCount: result.affectedRows ?? result.rows.length };
+  };
+  const pool = { query: typedQuery, connect: async () => ({ query: typedQuery, release() {} }) };
+  let requests = 0;
+  const request: typeof fetch = async () => {
+    requests++;
+    return new Response('[{"clubId":"55725","gamesPlayed":"42"}]');
+  };
+  await assert.rejects(collectHostedEaMatches(pool, "start", "iad1", request), /Expected a matching EA club-info response/);
+  assert.equal(requests, 1);
+  assert.equal((await query("SELECT status FROM fr3sh.sync_runs WHERE id = 'hosted-ea-collection-control-v1'")).rows[0].status, "failed");
+});
+
+for (const status of [403, 429]) {
+  test(`hosted collector persistently pauses after EA HTTP ${status}`, async (context) => {
+    const { pg, sqlite, query } = await setup();
+    context.after(async () => { sqlite.close(); await pg.close(); });
+    await migrateArchiveToPostgres(sqlite, query);
+    const typedQuery = async <Row extends object>(sql: string, values?: unknown[]) => {
+      const result = await pg.query<Row>(sql, values);
+      return { rows: result.rows, rowCount: result.affectedRows ?? result.rows.length };
+    };
+    const pool = { query: typedQuery, connect: async () => ({ query: typedQuery, release() {} }) };
+    let requests = 0;
+    if (status === 403) {
+      const initial: typeof fetch = async (input) => new Response(String(input).includes("clubs/info")
+        ? '{"55725":{"clubId":"55725","name":"Fr3sh FC"}}' : "[]");
+      const empty = await collectHostedEaMatches(pool, "start", "iad1", initial);
+      assert.equal(empty.receivedMatches, 0);
+      assert.equal((await query("SELECT original_json FROM fr3sh.raw_import_batches WHERE original_json = '[]'")).rows[0].original_json, "[]");
+    }
+    const denied: typeof fetch = async () => {
+      requests++;
+      if (status === 429 && requests === 1) {
+        return new Response('{"55725":{"clubId":"55725","name":"Fr3sh FC"}}');
+      }
+      return new Response("denied", { status, headers: { "Retry-After": "120" } });
+    };
+    await assert.rejects(collectHostedEaMatches(pool, status === 403 ? "scheduled" : "start", "iad1", denied), new RegExp(`HTTP ${status}`));
+    await assert.rejects(collectHostedEaMatches(pool, "scheduled", "iad1", denied), (error) =>
+      error instanceof HostedCollectionStateError && error.reason === "paused");
+    await assert.rejects(collectHostedEaMatches(pool, "start", "iad1", denied), (error) =>
+      error instanceof HostedCollectionStateError && error.reason === "paused");
+    assert.equal(requests, status === 429 ? 2 : 1);
+    assert.equal((await query("SELECT status FROM fr3sh.sync_runs WHERE id = 'hosted-ea-collection-control-v1'")).rows[0].status, "blocked");
+    if (status === 429) {
+      assert.equal((await query("SELECT count(*)::int AS n FROM fr3sh.club_snapshots WHERE source = 'ea_api'")).rows[0].n, 1);
+    }
+  });
+}
+
+test("scheduled collection requires a strong secret and exact bearer authorization", () => {
+  const secret = "fixture-secret-with-at-least-32-characters";
+  assert.equal(validCronSecret("short"), false);
+  assert.equal(validCronSecret(secret), true);
+  assert.equal(authorizedCronRequest(`Bearer ${secret}`, secret), true);
+  assert.equal(authorizedCronRequest(`Bearer ${secret}x`, secret), false);
+  assert.equal(authorizedCronRequest(null, secret), false);
 });
 
 test("completion correction only updates unambiguously unknown EA data", async (context) => {

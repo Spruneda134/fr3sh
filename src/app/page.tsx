@@ -7,6 +7,7 @@ import { getLatestEaOverallStats } from "@/lib/club-overall";
 import { connection } from "next/server";
 import { Suspense } from "react";
 import ImportArchiveForm from "./import-archive-form";
+import HostedCollectionControl from "./hosted-collection-control";
 import { getOwnerAuthStatus } from "@/lib/auth";
 import { OwnerLoginForm, OwnerLogoutButton } from "./auth-controls";
 import Link from "next/link";
@@ -152,6 +153,7 @@ async function ClubDashboard({
   let overall: ReturnType<typeof getLatestEaOverallStats>;
   let latestRun: { status: string } | undefined;
   let lastSuccess: { completed_at: string } | undefined;
+  let hostedCollectorStatus: string | null = null;
   if (hosted) {
     const pool = getPostgres();
     const query = <Row extends object>(text: string, values?: unknown[]) =>
@@ -165,6 +167,11 @@ async function ClubDashboard({
     overall = overview.overall;
     latestRun = overview.latestStatus ? { status: overview.latestStatus } : undefined;
     lastSuccess = overview.lastSuccess ? { completed_at: overview.lastSuccess } : undefined;
+    const control = await pool.query<{ status: string }>(
+      "SELECT status FROM fr3sh.sync_runs WHERE id = $1",
+      ["hosted-ea-collection-control-v1"],
+    );
+    hostedCollectorStatus = control.rows[0]?.status ?? null;
   } else {
     const database = getDatabase();
     summary = getTeamAnalytics(database, "all");
@@ -315,6 +322,12 @@ async function ClubDashboard({
                 <div><dt>Last successful collection</dt><dd>{lastSuccessLabel}</dd></div>
                 <div><dt>History coverage</dt><dd>Unknown</dd></div>
                 <div><dt>EA collection</dt><dd>{collectionStatus}</dd></div>
+                {hosted && (
+                  <div><dt>Automatic collection</dt><dd>{
+                    hostedCollectorStatus === "succeeded" ? "Enabled" :
+                      hostedCollectorStatus === "blocked" || hostedCollectorStatus === "failed" ? "Paused" : "Not enabled"
+                  }</dd></div>
+                )}
               </dl>
               {possibleCoverageGap && (
                 <p className="health-footnote">
@@ -323,6 +336,9 @@ async function ClubDashboard({
                 </p>
               )}
               <p className="health-footnote">EA Clubs access is undocumented and may be unavailable. Blocked requests will not be bypassed.</p>
+              {hosted && ownerAuthenticated && (
+                <HostedCollectionControl status={hostedCollectorStatus} running={latestRun?.status === "running"} />
+              )}
             </article>
           </section>
 

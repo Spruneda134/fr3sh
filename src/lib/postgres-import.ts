@@ -19,6 +19,8 @@ export async function importPostgresArchive(
   pool: ImportPool,
   originalJson: string,
   filename?: string,
+  source: "manual_import" | "ea_api" = "manual_import",
+  expectedEndpoint?: "clubs/info",
 ): Promise<ImportSummary> {
   if (Buffer.byteLength(originalJson, "utf8") > MAX_IMPORT_BYTES) {
     throw new ImportValidationError("Import file exceeds the 10 MB limit.");
@@ -69,6 +71,9 @@ export async function importPostgresArchive(
     if (snapshot && !isSafeJson(input)) {
       throw new ImportValidationError("EA response contains an unsafe JSON number; export large identifiers as strings to prevent precision loss.");
     }
+    if (expectedEndpoint === "clubs/info" && snapshot?.endpoint !== "clubs/info") {
+      throw new ImportValidationError("Expected a matching EA club-info response.");
+    }
 
     const contentHash = createHash("sha256").update(originalJson, "utf8").digest("hex");
     const now = new Date().toISOString();
@@ -92,31 +97,35 @@ export async function importPostgresArchive(
     if (snapshot) {
       const result = await client.query(
         `INSERT INTO fr3sh.club_snapshots (id, source, captured_at, snapshot_values_json, availability_json)
-         VALUES ($1, 'manual_import', $2, $3, $4) ON CONFLICT DO NOTHING`,
+         VALUES ($1, $5, $2, $3, $4) ON CONFLICT DO NOTHING`,
         [
           snapshot.endpoint === "clubs/info" ? `ea-info:${contentHash}` : randomUUID(),
           now,
           JSON.stringify(snapshot.values),
           JSON.stringify({ endpoint: snapshot.endpoint, rawBatchId: summary.batchId, editionPlatform: "assigned-from-local-configuration" }),
+          source,
         ],
       );
       summary.clubSnapshotsInserted = result.rowCount ?? 0;
       await client.query(
         `INSERT INTO fr3sh.sync_runs (id, source, status, started_at, completed_at, item_counts_json)
-         VALUES ($1, 'manual_import', 'succeeded', $2, $2, $3)`,
-        [runId, now, JSON.stringify(summary)],
+         VALUES ($1, $4, 'succeeded', $2, $2, $3)`,
+        [runId, now, JSON.stringify(summary), source],
       );
     } else {
       const { document, providerId } = getImportDocument(originalJson, {
         edition: config.game_edition, platform: config.platform, clubId: config.ea_club_id,
       });
+      if (source === "ea_api" && providerId !== "ea-clubs-matches-v1") {
+        throw new ImportValidationError("EA API source requires an original EA matches response.");
+      }
       if (document.club.clubId !== config.ea_club_id || document.club.platform !== config.platform ||
           document.club.edition !== config.game_edition) {
         throw new ImportValidationError(`Import identity must match ${config.game_edition}/${config.platform}/${config.ea_club_id}.`);
       }
       await client.query(
-        "INSERT INTO fr3sh.sync_runs (id, source, status, started_at) VALUES ($1, 'manual_import', 'running', $2)",
-        [runId, now],
+        "INSERT INTO fr3sh.sync_runs (id, source, status, started_at) VALUES ($1, $3, 'running', $2)",
+        [runId, now, source],
       );
       for (const match of document.matches) {
         const playedAt = match.playedAt ? new Date(match.playedAt).toISOString() : null;
@@ -142,7 +151,7 @@ export async function importPostgresArchive(
             id, edition, platform, club_id, ea_match_id, competition, season_id, played_at,
             opponent_name, own_score, opponent_score, declared_result, source, is_complete,
             is_abandoned, data_quality_json
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'manual_import',$13,$14,$15)
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$16,$13,$14,$15)
           ON CONFLICT (edition, platform, club_id, ea_match_id) WHERE ea_match_id IS NOT NULL
           DO UPDATE SET competition = excluded.competition, season_id = excluded.season_id,
             played_at = excluded.played_at, opponent_name = excluded.opponent_name,
@@ -167,7 +176,7 @@ export async function importPostgresArchive(
             match.opponentName ?? null, parseScore(match.ownScore, `${match.matchId}.ownScore`),
             parseScore(match.opponentScore, `${match.matchId}.opponentScore`),
             match.declaredResult ?? null, match.isComplete == null ? null : Number(match.isComplete),
-            preserveAbandoned ? 1 : Number(match.isAbandoned), quality,
+            preserveAbandoned ? 1 : Number(match.isAbandoned), quality, source,
           ],
         );
         if (!previous) summary.matchesInserted++;
@@ -178,10 +187,10 @@ export async function importPostgresArchive(
           `INSERT INTO fr3sh.match_raw_revisions (
             id, match_id, sync_run_id, edition, platform, club_id, external_match_id,
             source, payload_sha256, raw_payload_json, decoder_version, received_at, import_batch_id
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,'manual_import',$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING`,
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$13,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING`,
           [
             randomUUID(), matchId, runId, ...identity, createHash("sha256").update(revision, "utf8").digest("hex"),
-            revision, providerId, now, summary.batchId,
+            revision, providerId, now, summary.batchId, source,
           ],
         );
         summary.revisionsAdded += revisionWrite.rowCount ?? 0;
@@ -213,13 +222,13 @@ export async function importPostgresArchive(
           const appearanceWrite = await client.query(
             `INSERT INTO fr3sh.player_match_stats AS target
              (match_id, player_id, raw_stats_json, normalized_stats_json, source, availability_json)
-             VALUES ($1,$2,$3,'{}','manual_import',$4)
+             VALUES ($1,$2,$3,'{}',$5,$4)
              ON CONFLICT (match_id, player_id) DO UPDATE SET raw_stats_json = excluded.raw_stats_json,
                source = excluded.source, availability_json = excluded.availability_json, updated_at = excluded.updated_at
              WHERE target.source <> 'manual_entry' AND (
                target.raw_stats_json IS DISTINCT FROM excluded.raw_stats_json OR
                target.source IS DISTINCT FROM excluded.source OR target.availability_json IS DISTINCT FROM excluded.availability_json)`,
-            [matchId, playerId, JSON.stringify(player.rawStats), JSON.stringify({ rawStats: "present", normalizedStats: "not-decoded" })],
+            [matchId, playerId, JSON.stringify(player.rawStats), JSON.stringify({ rawStats: "present", normalizedStats: "not-decoded" }), source],
           );
           if (!appearance.rows[0]) summary.appearancesInserted++;
           else if (appearanceWrite.rowCount) summary.appearancesUpdated++;
